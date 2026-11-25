@@ -437,7 +437,7 @@ public class NeonLotteryView extends View {
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            paint.setTextSize(dp(13));
+            paint.setTextSize(dp(16));
             paint.setColor(MINT);
             canvas.drawText(text(R.string.restart), w * 0.5f, rect.centerY() + dp(5), paint);
         } else if (phase == Phase.COUNTDOWN) {

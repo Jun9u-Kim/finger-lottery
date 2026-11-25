@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,6 +25,8 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.gms.ads.nativead.NativeAd;
+import com.google.android.gms.ads.nativead.NativeAdView;
 import com.google.android.ump.ConsentInformation;
 import com.google.android.ump.ConsentRequestParameters;
 import com.google.android.ump.UserMessagingPlatform;
@@ -38,6 +41,9 @@ public class MainActivity extends AppCompatActivity {
     private String languageTag = "ko";
     private Context languageContext;
     private NeonLotteryView lotteryView;
+    private FrameLayout activeAdContainer;
+    private NativeAd activeNativeAd;
+    private TextView firstRunPrivacyOptions;
     private ConsentInformation consentInformation;
     private boolean privacyOptionsRequired;
     private boolean consentFlowFinished;
@@ -48,14 +54,32 @@ public class MainActivity extends AppCompatActivity {
 
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         targetCount = preferences.getInt(PREF_TARGET, 1);
+        boolean hasSelectedLanguage = preferences.contains(PREF_LANGUAGE);
+        boolean showFirstRunGuide = !preferences.getBoolean(PREF_GUIDE_SHOWN, false);
+        boolean showStartupAd = hasSelectedLanguage || showFirstRunGuide;
         languageTag = AppLanguage.find(preferences.getString(PREF_LANGUAGE, "ko")).tag;
-        applyStoredLanguage();
+        if (hasSelectedLanguage) applyStoredLanguage();
         languageContext = AppLanguage.localizedContext(this, languageTag);
         configureSystemBars();
 
         consentInformation = UserMessagingPlatform.getConsentInformation(this);
-        showMainScreen(preferences);
-        requestConsentThenStart(preferences, savedInstanceState == null);
+        if (hasSelectedLanguage) {
+            if (showFirstRunGuide) {
+                showFirstRunGuideScreen(preferences);
+            } else {
+                showMainScreen(preferences);
+            }
+            requestConsentThenStart(showStartupAd);
+        } else {
+            showInitialLanguageScreen(preferences);
+            if (showFirstRunGuide) preloadAdWhileLanguageSelectionIsVisible();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyCurrentNativeAd();
+        super.onDestroy();
     }
 
     private void applyStoredLanguage() {
@@ -69,7 +93,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void requestConsentThenStart(SharedPreferences preferences, boolean showStartupAd) {
+    private void requestConsentThenStart(boolean showStartupAd) {
         ConsentRequestParameters parameters = new ConsentRequestParameters.Builder().build();
         FingerLotteryApplication ads = (FingerLotteryApplication) getApplication();
         consentInformation.requestConsentInfoUpdate(
@@ -79,12 +103,12 @@ public class MainActivity extends AppCompatActivity {
                     updatePrivacyOptionsRequirement();
                     UserMessagingPlatform.loadAndShowConsentFormIfRequired(this, formError -> {
                         updatePrivacyOptionsRequirement();
-                        continueAfterConsent(preferences, showStartupAd);
+                        continueAfterConsent(showStartupAd);
                     });
                 },
                 requestError -> {
                     updatePrivacyOptionsRequirement();
-                    continueAfterConsent(preferences, showStartupAd);
+                    continueAfterConsent(showStartupAd);
                 });
         // UMP retains the prior session's consent decision. Start preparing
         // the ad now so it can be shown as soon as the consent flow completes.
@@ -93,22 +117,46 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void continueAfterConsent(SharedPreferences preferences, boolean showStartupAd) {
+    private void preloadAdWhileLanguageSelectionIsVisible() {
+        ConsentRequestParameters parameters = new ConsentRequestParameters.Builder().build();
+        consentInformation.requestConsentInfoUpdate(
+                this,
+                parameters,
+                () -> {
+                    updatePrivacyOptionsRequirement();
+                    preloadStartupAdIfAllowed();
+                },
+                requestError -> preloadStartupAdIfAllowed());
+    }
+
+    private void preloadStartupAdIfAllowed() {
+        if (!consentInformation.canRequestAds()) return;
+        FingerLotteryApplication ads = (FingerLotteryApplication) getApplication();
+        ads.setAdsAllowed(true);
+        ads.preloadStartupNativeAd();
+    }
+
+    private void continueAfterConsent(boolean showStartupAd) {
         if (consentFlowFinished || isFinishing() || isDestroyed()) return;
         consentFlowFinished = true;
         boolean canRequestAds = consentInformation.canRequestAds();
         FingerLotteryApplication ads = (FingerLotteryApplication) getApplication();
         ads.setAdsAllowed(canRequestAds);
-        if (canRequestAds && showStartupAd) {
-            ads.showStartupNativeAd(this, () -> showGuideIfNeeded(preferences));
-        } else {
-            showGuideIfNeeded(preferences);
+        if (showStartupAd && activeAdContainer != null) {
+            if (canRequestAds) {
+                ads.loadStartupNativeAd(this, this::showAdInSlot);
+            } else {
+                showAdInSlot(null);
+            }
         }
     }
 
     private void updatePrivacyOptionsRequirement() {
         privacyOptionsRequired = consentInformation.getPrivacyOptionsRequirementStatus()
                 == ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED;
+        if (firstRunPrivacyOptions != null) {
+            firstRunPrivacyOptions.setVisibility(privacyOptionsRequired ? View.VISIBLE : View.INVISIBLE);
+        }
     }
 
     private void showPrivacyOptions() {
@@ -121,6 +169,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showMainScreen(SharedPreferences preferences) {
+        showMainScreen(preferences, null);
+    }
+
+    private void showMainScreen(SharedPreferences preferences, NativeAd startingAd) {
         if (isFinishing() || isDestroyed()) return;
         lotteryView = new NeonLotteryView(this, new NeonLotteryView.Listener() {
             @Override
@@ -141,20 +193,232 @@ public class MainActivity extends AppCompatActivity {
         lotteryView.setTargetCount(targetCount);
         lotteryView.setLanguage(languageTag, languageContext);
         lotteryView.setPadding(0, 0, 0, 0);
-        ViewCompat.setOnApplyWindowInsetsListener(lotteryView, (view, insets) -> {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF05070B);
+        root.addView(lotteryView, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        activeAdContainer = new FrameLayout(this);
+        activeAdContainer.setBackground(roundRect(0xFF11151D, 14));
+        activeAdContainer.setClipToOutline(true);
+        LinearLayout.LayoutParams adParams = new LinearLayout.LayoutParams(-1, dp(96));
+        adParams.setMargins(dp(12), dp(4), dp(12), dp(6));
+        root.addView(activeAdContainer, adParams);
+        addAdPlaceholder(activeAdContainer, true);
+
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                     | WindowInsetsCompat.Type.displayCutout());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return WindowInsetsCompat.CONSUMED;
         });
-        setContentView(lotteryView);
-        ViewCompat.requestApplyInsets(lotteryView);
+        setContentView(root);
+        ViewCompat.requestApplyInsets(root);
+        if (startingAd != null) showAdInSlot(startingAd);
     }
 
-    private void showGuideIfNeeded(SharedPreferences preferences) {
-        if (lotteryView == null || isFinishing() || isDestroyed()) return;
-        if (!preferences.getBoolean(PREF_GUIDE_SHOWN, false)) {
-            lotteryView.postDelayed(() -> showGuideSheet(true), 150L);
+    private void showInitialLanguageScreen(SharedPreferences preferences) {
+        if (isFinishing() || isDestroyed()) return;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(24), dp(18), dp(24), dp(24));
+        root.setBackgroundColor(0xFF05070B);
+
+        TextView title = addText(root, "Choose your language", 25,
+                Color.WHITE, true, 0, 0, 0, 7);
+        title.setLineSpacing(dp(2), 1f);
+        addText(root, "Select a language to continue.", 14,
+                0xFF969DAC, false, 0, 0, 0, 18);
+
+        NestedScrollView scroll = new NestedScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(true);
+        LinearLayout options = new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        java.util.ArrayList<TextView> rows = new java.util.ArrayList<>();
+        final String[] selectedTag = {null};
+        final TextView[] continueButtonRef = {null};
+
+        for (AppLanguage.Option option : AppLanguage.OPTIONS) {
+            TextView row = new TextView(this);
+            row.setText(option.label);
+            row.setTextColor(0xFFE8EAF0);
+            row.setTextSize(15);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+            row.setPadding(dp(16), 0, dp(16), 0);
+            row.setBackground(roundRect(0xFF191E28, 12));
+            row.setContentDescription(option.label);
+            row.setFocusable(true);
+            row.setClickable(true);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(50));
+            rowParams.bottomMargin = dp(6);
+            options.addView(row, rowParams);
+            rows.add(row);
+            row.setOnClickListener(v -> {
+                selectedTag[0] = option.tag;
+                for (int i = 0; i < AppLanguage.OPTIONS.size(); i++) {
+                    boolean selected = AppLanguage.OPTIONS.get(i).tag.equals(selectedTag[0]);
+                    TextView optionRow = rows.get(i);
+                    optionRow.setText((selected ? "✓  " : "")
+                            + AppLanguage.OPTIONS.get(i).label);
+                    optionRow.setTextColor(selected ? 0xFF9AFBDE : 0xFFE8EAF0);
+                    optionRow.setBackground(roundRect(selected ? 0xFF1B2928 : 0xFF191E28, 12));
+                    optionRow.setSelected(selected);
+                    optionRow.setContentDescription(AppLanguage.OPTIONS.get(i).label
+                            + (selected ? ", selected" : ""));
+                }
+                if (continueButtonRef[0] != null) {
+                    continueButtonRef[0].setEnabled(true);
+                    continueButtonRef[0].setAlpha(1f);
+                }
+            });
+        }
+        scroll.addView(options);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        TextView continueButton = actionButton("Continue");
+        continueButton.setEnabled(false);
+        continueButton.setAlpha(0.45f);
+        continueButtonRef[0] = continueButton;
+        LinearLayout.LayoutParams continueParams = new LinearLayout.LayoutParams(-1, dp(54));
+        continueParams.topMargin = dp(14);
+        root.addView(continueButton, continueParams);
+        continueButton.setOnClickListener(v -> {
+            if (selectedTag[0] == null) return;
+            String chosenTag = selectedTag[0];
+            preferences.edit().putString(PREF_LANGUAGE, chosenTag).apply();
+            String currentTag = AppCompatDelegate.getApplicationLocales().toLanguageTags();
+            if (currentTag.equalsIgnoreCase(chosenTag)) {
+                languageTag = chosenTag;
+                languageContext = AppLanguage.localizedContext(this, languageTag);
+                if (preferences.getBoolean(PREF_GUIDE_SHOWN, false)) {
+                    showMainScreen(preferences);
+                } else {
+                    showFirstRunGuideScreen(preferences);
+                }
+                requestConsentThenStart(true);
+            } else {
+                AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(chosenTag));
+            }
+        });
+
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left + dp(24), bars.top + dp(18),
+                    bars.right + dp(24), bars.bottom + dp(24));
+            return WindowInsetsCompat.CONSUMED;
+        });
+        setContentView(root);
+        ViewCompat.requestApplyInsets(root);
+    }
+
+    private void showFirstRunGuideScreen(SharedPreferences preferences) {
+        if (isFinishing() || isDestroyed()) return;
+        destroyCurrentNativeAd();
+        activeAdContainer = null;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(24), dp(18), dp(24), dp(24));
+        root.setBackgroundColor(0xFF05070B);
+
+        NestedScrollView scroll = new NestedScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        addText(content, text(R.string.guide_title), 25, Color.WHITE, true, 0, 0, 0, 7);
+        addText(content, text(R.string.guide_intro), 14, 0xFF969DAC, false, 0, 0, 0, 22);
+        addGuideStep(content, "01", text(R.string.guide_step1_title), text(R.string.guide_step1_detail));
+        addGuideStep(content, "02", text(R.string.guide_step2_title), text(R.string.guide_step2_detail));
+        addGuideStep(content, "03", text(R.string.guide_step3_title), text(R.string.guide_step3_detail));
+
+        activeAdContainer = new FrameLayout(this);
+        activeAdContainer.setBackground(roundRect(0xFF191E28, 16));
+        activeAdContainer.setClipToOutline(true);
+        LinearLayout.LayoutParams adParams = new LinearLayout.LayoutParams(-1, dp(96));
+        adParams.topMargin = dp(10);
+        content.addView(activeAdContainer, adParams);
+        addAdPlaceholder(activeAdContainer, true);
+
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        firstRunPrivacyOptions = actionButton(text(R.string.privacy_options));
+        firstRunPrivacyOptions.setVisibility(privacyOptionsRequired ? View.VISIBLE : View.INVISIBLE);
+        LinearLayout.LayoutParams privacyParams = new LinearLayout.LayoutParams(-1, dp(48));
+        privacyParams.topMargin = dp(8);
+        root.addView(firstRunPrivacyOptions, privacyParams);
+        firstRunPrivacyOptions.setOnClickListener(v -> showPrivacyOptions());
+
+        TextView start = actionButton(text(R.string.start));
+        LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(-1, dp(54));
+        startParams.topMargin = dp(10);
+        root.addView(start, startParams);
+        start.setOnClickListener(v -> {
+            preferences.edit().putBoolean(PREF_GUIDE_SHOWN, true).apply();
+            firstRunPrivacyOptions = null;
+            NativeAd startingAd = activeNativeAd;
+            activeNativeAd = null;
+            if (activeAdContainer != null) activeAdContainer.removeAllViews();
+            activeAdContainer = null;
+            showMainScreen(preferences, startingAd);
+        });
+
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left + dp(24), bars.top + dp(18),
+                    bars.right + dp(24), bars.bottom + dp(24));
+            return WindowInsetsCompat.CONSUMED;
+        });
+        setContentView(root);
+        ViewCompat.requestApplyInsets(root);
+    }
+
+    private void addAdPlaceholder(FrameLayout container, boolean compact) {
+        LinearLayout placeholder = new LinearLayout(this);
+        placeholder.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        placeholder.setGravity(compact ? Gravity.CENTER_VERTICAL : Gravity.TOP);
+        placeholder.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView adLabel = addText(placeholder, "Ad", 11, 0xFF9AFBDE, true, 0, 0, 0,
+                compact ? 0 : 12);
+        if (compact) adLabel.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        adLabel.setBackground(roundRect(0xFF25332F, 4));
+        adLabel.setPadding(dp(7), dp(3), dp(7), dp(3));
+        View placeholderShape = new View(this);
+        placeholderShape.setBackground(roundRect(0xFF252B36, compact ? 6 : 10));
+        LinearLayout.LayoutParams shapeParams = compact
+                ? new LinearLayout.LayoutParams(0, dp(44), 1)
+                : new LinearLayout.LayoutParams(-1, 0, 1);
+        if (compact) {
+            shapeParams.setMargins(dp(12), 0, 0, 0);
+        } else {
+            shapeParams.topMargin = dp(12);
+        }
+        placeholder.addView(placeholderShape, shapeParams);
+        container.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void showAdInSlot(NativeAd ad) {
+        if (ad == null) return;
+        if (activeAdContainer == null || isFinishing() || isDestroyed()) {
+            ad.destroy();
+            return;
+        }
+        destroyCurrentNativeAd();
+        activeNativeAd = ad;
+        activeAdContainer.removeAllViews();
+        NativeAdView adView = NativeAdCard.createCompact(this, ad);
+        activeAdContainer.addView(adView, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void destroyCurrentNativeAd() {
+        if (activeNativeAd != null) {
+            activeNativeAd.destroy();
+            activeNativeAd = null;
         }
     }
 

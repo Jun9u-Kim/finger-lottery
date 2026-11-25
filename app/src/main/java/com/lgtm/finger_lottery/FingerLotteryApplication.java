@@ -14,10 +14,11 @@ import com.google.android.gms.ads.LoadAdError;
 import com.google.android.gms.ads.MobileAds;
 import com.google.android.gms.ads.nativead.NativeAd;
 
-/** Initializes Mobile Ads after consent and loads the launch native ad. */
+import java.util.function.Consumer;
+
+/** Initializes Mobile Ads after consent and delivers ads for the welcome screen. */
 public final class FingerLotteryApplication extends Application {
     private static final String TAG = "FingerLotteryAds";
-    private static final long STARTUP_AD_WAIT_MS = 2_000L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean adsAllowed;
@@ -27,8 +28,7 @@ public final class FingerLotteryApplication extends Application {
     private boolean startupPending;
     private NativeAd preloadedStartupAd;
     private Activity startupActivity;
-    private Runnable startupCallback;
-    private Runnable startupTimeout;
+    private Consumer<NativeAd> startupCallback;
 
     @Override
     public void onCreate() {
@@ -39,30 +39,34 @@ public final class FingerLotteryApplication extends Application {
         adsAllowed = allowed;
         if (allowed) {
             initializeSdk();
-            loadNativeAdIfReady();
         } else {
             if (preloadedStartupAd != null) {
                 preloadedStartupAd.destroy();
                 preloadedStartupAd = null;
             }
-            if (startupPending) finishStartup();
+            if (startupPending) finishStartup(null);
         }
     }
 
-    public void showStartupNativeAd(@NonNull Activity activity, @NonNull Runnable onFinished) {
+    public void preloadStartupNativeAd() {
+        if (!adsAllowed) return;
+        initializeSdk();
+        loadNativeAdIfReady();
+    }
+
+    public void loadStartupNativeAd(@NonNull Activity activity,
+                                    @NonNull Consumer<NativeAd> onLoaded) {
         if (!adsAllowed || !isActivityUsable(activity)) {
-            onFinished.run();
+            onLoaded.accept(null);
             return;
         }
         startupActivity = activity;
-        startupCallback = onFinished;
+        startupCallback = onLoaded;
         startupPending = true;
-        startupTimeout = this::finishStartup;
-        mainHandler.postDelayed(startupTimeout, STARTUP_AD_WAIT_MS);
         if (preloadedStartupAd != null) {
             NativeAd ad = preloadedStartupAd;
             preloadedStartupAd = null;
-            showNativeAd(ad);
+            finishStartup(ad);
             return;
         }
         initializeSdk();
@@ -75,7 +79,7 @@ public final class FingerLotteryApplication extends Application {
         new Thread(() -> MobileAds.initialize(this, status -> {
             isInitializingSdk = false;
             isSdkInitialized = true;
-            loadNativeAdIfReady();
+            if (startupPending) loadNativeAdIfReady();
         }), "mobile-ads-init").start();
     }
 
@@ -91,55 +95,37 @@ public final class FingerLotteryApplication extends Application {
                     }
                     if (!startupPending || !isActivityUsable(startupActivity)) {
                         preloadedStartupAd = ad;
+                        if (startupPending) finishStartup(null);
                         return;
                     }
-                    showNativeAd(ad);
+                    finishStartup(ad);
                 })
                 .withAdListener(new com.google.android.gms.ads.AdListener() {
                     @Override
                     public void onAdFailedToLoad(@NonNull LoadAdError error) {
                         Log.d(TAG, "Native ad failed to load: " + error.getMessage());
                         isLoadingAd = false;
-                        if (startupPending) finishStartup();
+                        if (startupPending) finishStartup(null);
                     }
                 })
                 .build();
         loader.loadAd(new AdRequest.Builder().build());
     }
 
-    private void showNativeAd(@NonNull NativeAd ad) {
-        Activity activity = startupActivity;
-        if (!startupPending || !isActivityUsable(activity)) {
-            ad.destroy();
-            return;
-        }
-        if (startupTimeout != null) {
-            mainHandler.removeCallbacks(startupTimeout);
-            startupTimeout = null;
-        }
-        try {
-            NativeAdDialog.show(activity, ad, "Close", this::finishStartup);
-        } catch (RuntimeException error) {
-            Log.e(TAG, "Could not display native ad; continuing into the app.", error);
-            ad.destroy();
-            finishStartup();
-        }
-    }
-
     private boolean isActivityUsable(Activity activity) {
         return activity != null && !activity.isFinishing() && !activity.isDestroyed();
     }
 
-    private void finishStartup() {
+    private void finishStartup(NativeAd ad) {
         if (!startupPending) return;
         startupPending = false;
-        if (startupTimeout != null) {
-            mainHandler.removeCallbacks(startupTimeout);
-            startupTimeout = null;
-        }
         startupActivity = null;
-        Runnable callback = startupCallback;
+        Consumer<NativeAd> callback = startupCallback;
         startupCallback = null;
-        if (callback != null) callback.run();
+        if (callback != null) {
+            mainHandler.post(() -> callback.accept(ad));
+        } else if (ad != null) {
+            ad.destroy();
+        }
     }
 }
