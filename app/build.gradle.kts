@@ -12,7 +12,7 @@ android {
         applicationId = "com.lgtm.finger_lottery"
         minSdk = 24
         targetSdk = 37
-        versionCode = 7
+        versionCode = 8
         versionName = "1.1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
