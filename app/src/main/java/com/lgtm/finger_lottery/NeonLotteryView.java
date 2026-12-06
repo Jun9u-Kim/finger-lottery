@@ -287,7 +287,9 @@ public class NeonLotteryView extends View {
         float x = finger.x;
         float y = finger.y;
         Integer rank = selectedRanks.get(finger.pointerId);
-        float breath = 0.5f + 0.5f * (float) Math.sin((now - finger.bornAt) / 460.0);
+        boolean completedUnselected = phase == Phase.DONE && rank == null;
+        float breath = completedUnselected ? 0.5f
+                : 0.5f + 0.5f * (float) Math.sin((now - finger.bornAt) / 460.0);
         float baseRadius = dp(31);
 
         paint.setShader(new RadialGradient(x, y, dp(rank == null ? 68 : 94),
@@ -298,14 +300,16 @@ public class NeonLotteryView extends View {
         paint.setShader(null);
 
         if (rank == null) {
-            float elapsed = (now - finger.bornAt) % 1680L;
-            for (int i = 0; i < 3; i++) {
-                float progress = ((elapsed / 1680f) + i / 3f) % 1f;
-                float radius = baseRadius + progress * dp(58);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(1.7f));
-                paint.setColor(withAlpha(finger.color, Math.round(180 * (1f - progress))));
-                canvas.drawCircle(x, y, radius, paint);
+            if (!completedUnselected) {
+                float elapsed = (now - finger.bornAt) % 1680L;
+                for (int i = 0; i < 3; i++) {
+                    float progress = ((elapsed / 1680f) + i / 3f) % 1f;
+                    float radius = baseRadius + progress * dp(58);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(1.7f));
+                    paint.setColor(withAlpha(finger.color, Math.round(180 * (1f - progress))));
+                    canvas.drawCircle(x, y, radius, paint);
+                }
             }
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(withAlpha(finger.color, 88));
