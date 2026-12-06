@@ -12,8 +12,8 @@ android {
         applicationId = "com.lgtm.finger_lottery"
         minSdk = 24
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.2.0"
+        versionCode = 9
+        versionName = "1.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -21,10 +21,7 @@ android {
     buildTypes {
         release {
             optimization {
-                // WorkManager/Room are initialized by AndroidX Startup in the
-                // Google Mobile Ads SDK. R8 optimization here breaks that
-                // reflective database creation at application startup.
-                enable = false
+                enable = true
             }
         }
     }
@@ -37,6 +34,7 @@ android {
 dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.play.services.ads)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.ump)

@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -19,6 +20,7 @@ import androidx.appcompat.app.AppCompatDelegate;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.os.LocaleListCompat;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.widget.NestedScrollView;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -32,6 +34,7 @@ import com.google.android.ump.ConsentRequestParameters;
 import com.google.android.ump.UserMessagingPlatform;
 
 public class MainActivity extends AppCompatActivity {
+    private static final long MIN_SPLASH_DURATION_MS = 2_000;
     private static final String PREFS = "finger_lottery_settings";
     private static final String PREF_TARGET = "target_count";
     private static final String PREF_LANGUAGE = "language";
@@ -50,7 +53,11 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        long splashStartTime = SystemClock.uptimeMillis();
+        SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
+        splashScreen.setKeepOnScreenCondition(() ->
+                SystemClock.uptimeMillis() - splashStartTime < MIN_SPLASH_DURATION_MS);
 
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         targetCount = preferences.getInt(PREF_TARGET, 1);
